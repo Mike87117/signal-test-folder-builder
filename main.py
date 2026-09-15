@@ -1,4 +1,4 @@
-﻿import json
+import json
 import os
 import re
 import sys
@@ -675,11 +675,14 @@ class CreateFolderApp(QWidget):
                         base = [p for p in [mb, cfg["card"], v, c, k] if p]
                         for slot_name in cfg["slot_names"]:
                             slot_path = base + [slot_name]
-                            if not cfg["gen_numbers"]:
-                                paths.append(slot_path)
-                            else:
+                            paths.append(slot_path + ["RX"])
+                            if cfg["gen_numbers"]:
                                 for g in cfg["gen_numbers"]:
-                                    paths.append(slot_path + [f"GEN{g}"])
+                                    if g == 6:
+                                        paths.append(slot_path + ["GEN6", "RLM"])
+                                        paths.append(slot_path + ["GEN6", "SQ"])
+                                    else:
+                                        paths.append(slot_path + [f"GEN{g}"])
         return paths
 
     def update_preview(self):
@@ -985,10 +988,15 @@ class CreateFolderApp(QWidget):
 
                                     slot_dir = parent / slot_name
                                     slot_dir.mkdir(parents=True, exist_ok=True)
+                                    (slot_dir / "RX").mkdir(parents=True, exist_ok=True)
 
                                     if cfg["gen_numbers"]:
                                         for g in cfg["gen_numbers"]:
-                                            (slot_dir / f"GEN{g}").mkdir(parents=True, exist_ok=True)
+                                            gen_dir = slot_dir / f"GEN{g}"
+                                            gen_dir.mkdir(parents=True, exist_ok=True)
+                                            if g == 6:
+                                                (gen_dir / "RLM").mkdir(parents=True, exist_ok=True)
+                                                (gen_dir / "SQ").mkdir(parents=True, exist_ok=True)
                                             step += 1
                                             progress.setValue(step)
                                     else:
