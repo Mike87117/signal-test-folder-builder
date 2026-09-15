@@ -212,8 +212,8 @@ class CreateFolderApp(QWidget):
         self.btn_clear_all_groups.clicked.connect(self.clear_all_groups)
         self.list_groups.currentRowChanged.connect(self.on_group_selected)
 
-        self.edit_dut.editingFinished.connect(self.update_preview)
-        self.edit_ver.editingFinished.connect(self.update_preview)
+        self.edit_dut.textChanged.connect(self.update_preview)
+        self.edit_ver.textChanged.connect(self.update_preview)
 
         self.edit_card.textChanged.connect(self.save_current_group)
         self.edit_slot_prefix.textChanged.connect(self.save_current_group)
@@ -554,67 +554,111 @@ class CreateFolderApp(QWidget):
         parent_item.addChild(child)
         return child
 
-    def _add_limited_paths(self, root_item, paths, compact_mode=True):
-        children_map = {}
-        for path in paths:
-            if not path:
-                continue
-            children_map.setdefault(path[0], []).append(path[1:])
+    def _format_summary_values(self, label, values):
+        if not values:
+            return None
+        count = len(values)
+        max_samples = 3
+        if count <= max_samples:
+            sample_str = ", ".join(values)
+        else:
+            sample_str = ", ".join(values[:max_samples]) + f", +{count - max_samples}"
+        return f"{label} ×{count} [{sample_str}]"
 
-        units = self._group_compactable_children(children_map, compact_mode=compact_mode)
-        if not units:
+    def _add_dimension_summary(self, parent_item, label, values):
+        text = self._format_summary_values(label, values)
+        if text is None:
+            return None
+        item = self._ensure_child(parent_item, text)
+        item.setToolTip(0, "\n".join(values))
+        return item
+
+    def _build_gen_summary(self, parent_item, gen_numbers):
+        if gen_numbers:
+            runs = []
+            current_run = []
+            for g in gen_numbers:
+                if g == 6:
+                    if current_run:
+                        runs.append(current_run)
+                        current_run = []
+                    runs.append([6])
+                else:
+                    if not current_run:
+                        current_run.append(g)
+                    else:
+                        if g == current_run[-1] + 1:
+                            current_run.append(g)
+                        else:
+                            runs.append(current_run)
+                            current_run = [g]
+            if current_run:
+                runs.append(current_run)
+
+            for run in runs:
+                if len(run) >= 2:
+                    label = f"GEN{run[0]} ~ GEN{run[-1]}"
+                    self._ensure_child(parent_item, label)
+                else:
+                    g = run[0]
+                    gen_item = self._ensure_child(parent_item, f"GEN{g}")
+                    if g == 6:
+                        self._ensure_child(gen_item, "RLM")
+                        self._ensure_child(gen_item, "SQ")
+
+        self._ensure_child(parent_item, "RX")
+
+    def _build_slot_summary(self, parent_item, cfg):
+        slot_prefix = cfg["slot_prefix"]
+        slot_numbers = cfg["slot_numbers"]
+        joiner = "_" if slot_prefix and slot_prefix[-1].isdigit() else ""
+
+        if not slot_numbers:
+            name = cfg["slot_names"][0] if cfg["slot_names"] else slot_prefix
+            slot_item = self._ensure_child(parent_item, name)
+            self._build_gen_summary(slot_item, cfg["gen_numbers"])
             return
 
-        if not compact_mode or len(units) <= self.PREVIEW_LIMIT:
-            omitted_count = 0
-            kept_set = set(id(u) for u in units)
-        else:
-            priority_units = []
-            ordinary_units = []
-            for u in units:
-                if self._is_priority_preview_unit(u):
-                    priority_units.append(u)
-                else:
-                    ordinary_units.append(u)
-
-            remaining_slots = max(0, self.PREVIEW_LIMIT - len(priority_units))
-            kept_ordinary = ordinary_units[:remaining_slots]
-            omitted_count = len(ordinary_units) - len(kept_ordinary)
-            kept_set = set(id(u) for u in (priority_units + kept_ordinary))
-
-        inserted_omitted = False
-        for u in units:
-            if id(u) in kept_set:
-                child = self._ensure_child(root_item, u["label"])
-                if u["remain_paths"]:
-                    self._add_limited_paths(child, u["remain_paths"], compact_mode=compact_mode)
+        runs = []
+        current_run = []
+        for n in slot_numbers:
+            if not current_run:
+                current_run.append(n)
             else:
-                if omitted_count > 0 and not inserted_omitted:
-                    self._ensure_child(root_item, f"... 另有 {omitted_count} 個")
-                    inserted_omitted = True
+                if n == current_run[-1] + 1:
+                    current_run.append(n)
+                else:
+                    runs.append(current_run)
+                    current_run = [n]
+        if current_run:
+            runs.append(current_run)
 
-    def _parse_numbered_name(self, name):
-        m = re.match(r"^([A-Za-z_]+)(\d+)$", name or "")
-        if not m:
-            return None
-        prefix = m.group(1)
-        num = int(m.group(2))
-        up = prefix.upper()
-        if not (up.startswith("GEN") or up.startswith("PCIE") or up.startswith("SLOT")):
-            return None
-        return prefix, num
+        for run in runs:
+            if len(run) >= 2:
+                label = f"{slot_prefix}{joiner}{run[0]} ~ {slot_prefix}{joiner}{run[-1]}"
+            else:
+                label = f"{slot_prefix}{joiner}{run[0]}"
+            slot_item = self._ensure_child(parent_item, label)
+            self._build_gen_summary(slot_item, cfg["gen_numbers"])
 
-    def _is_priority_preview_unit(self, unit):
-        if unit["is_rx"]:
-            return True
-        if not unit["has_children"]:
-            return False
+    def _build_summary_preview(self, base_item, preview_groups):
+        mainboard_vendors = self._parse_multiline(self.txt_mainboard_vendors.toPlainText())
 
-        parsed_members = [self._parse_numbered_name(name) for name in unit["member_names"]]
-        return bool(parsed_members) and all(
-            item is not None and item[0].upper().startswith("GEN")
-            for item in parsed_members
-        )
+        for cfg in preview_groups:
+            card = cfg["card"]
+            if card:
+                group_label = card
+            else:
+                group_label = self._group_display_label(self.groups[cfg["index"]], cfg["index"])
+
+            group_item = QTreeWidgetItem([group_label])
+            base_item.addChild(group_item)
+
+            self._add_dimension_summary(group_item, "Mainboard Vendor", mainboard_vendors)
+            self._add_dimension_summary(group_item, "Card Vendor", cfg["vendors"])
+            self._add_dimension_summary(group_item, "Cable", cfg["cables"])
+            self._add_dimension_summary(group_item, "Connector", cfg["connectors"])
+            self._build_slot_summary(group_item, cfg)
 
     def _natural_key(self, text):
         if text == "RX":
@@ -624,99 +668,28 @@ class CreateFolderApp(QWidget):
             return (0, text or "", -1)
         return (0, m.group(1), int(m.group(2)))
 
-    def _path_signature(self, paths):
-        normalized = sorted(set(tuple(p) for p in paths))
-        return tuple(normalized)
+    def _add_detailed_paths(self, root_item, paths):
+        children_map = {}
+        for path in paths:
+            if not path:
+                continue
+            children_map.setdefault(path[0], []).append(path[1:])
 
-    def _group_compactable_children(self, children_map, compact_mode=True):
         names = sorted(children_map.keys(), key=self._natural_key)
-        if not compact_mode:
-            units = []
-            for name in names:
-                rem = [p for p in children_map[name] if p]
-                units.append({
-                    "label": name,
-                    "member_names": [name],
-                    "remain_paths": rem,
-                    "has_children": bool(rem),
-                    "is_range": False,
-                    "is_rx": (name == "RX"),
-                })
-            return units
-
-        groups = []
-        current_group = []
         for name in names:
-            parsed = self._parse_numbered_name(name)
-            sig = self._path_signature(children_map[name])
-            if not current_group:
-                current_group.append((name, parsed, sig))
-            else:
-                prev_name, prev_parsed, prev_sig = current_group[-1]
-                can_merge = (
-                    prev_parsed is not None
-                    and parsed is not None
-                    and parsed[0] == prev_parsed[0]
-                    and parsed[1] == prev_parsed[1] + 1
-                    and sig == prev_sig
-                )
-                if can_merge:
-                    current_group.append((name, parsed, sig))
-                else:
-                    groups.append(current_group)
-                    current_group = [(name, parsed, sig)]
-        if current_group:
-            groups.append(current_group)
+            child = self._ensure_child(root_item, name)
+            remain_paths = [p for p in children_map[name] if p]
+            if remain_paths:
+                self._add_detailed_paths(child, remain_paths)
 
-        units = []
-        for g in groups:
-            if len(g) >= 2:
-                prefix = g[0][1][0]
-                start_num = g[0][1][1]
-                end_num = g[-1][1][1]
-                label = f"{prefix}{start_num} ~ {prefix}{end_num}"
-                member_names = [item[0] for item in g]
-                rem = []
-                for m_name in member_names:
-                    rem.extend([p for p in children_map[m_name] if p])
-                units.append({
-                    "label": label,
-                    "member_names": member_names,
-                    "remain_paths": rem,
-                    "has_children": bool(rem),
-                    "is_range": True,
-                    "is_rx": False,
-                })
-            else:
-                name = g[0][0]
-                rem = [p for p in children_map[name] if p]
-                units.append({
-                    "label": name,
-                    "member_names": [name],
-                    "remain_paths": rem,
-                    "has_children": bool(rem),
-                    "is_range": False,
-                    "is_rx": (name == "RX"),
-                })
-        return units
+    def _build_detailed_preview(self, base_item, preview_groups):
+        all_paths = []
+        for cfg in preview_groups:
+            all_paths.extend(self._group_expanded_paths(cfg))
+        self._add_detailed_paths(base_item, all_paths)
 
-    def _compact_range_label(self, names):
-        if len(names) < 2:
-            return None
-        parsed = []
-        for name in names:
-            item = self._parse_numbered_name(name)
-            if not item:
-                return None
-            parsed.append(item)
-        prefixes = {p for p, _ in parsed}
-        if len(prefixes) != 1:
-            return None
-        nums = sorted(n for _, n in parsed)
-        if nums != list(range(nums[0], nums[-1] + 1)):
-            return None
-        prefix = parsed[0][0]
-        return f"{prefix}{nums[0]} ~ {prefix}{nums[-1]}"
+    def _add_limited_paths(self, root_item, paths, compact_mode=False):
+        self._add_detailed_paths(root_item, paths)
 
     def _estimate_folder_counts(self):
         valid_groups, _ = self._preview_groups()
@@ -736,22 +709,12 @@ class CreateFolderApp(QWidget):
             gen_total += combo_cnt * slot_cnt * len(cfg["gen_numbers"])
         return slot_total, gen_total
 
-    def _set_expand_level(self, item, depth):
-        item.setExpanded(depth <= self.CONNECTOR_DEPTH)
-        for i in range(item.childCount()):
-            self._set_expand_level(item.child(i), depth + 1)
-
-    def _collapse_preview_to_connector(self):
-        for i in range(self.preview_tree.topLevelItemCount()):
-            self._set_expand_level(self.preview_tree.topLevelItem(i), 0)
-
     def _set_detailed_preview(self):
         self.preview_compact_mode = False
         self.lbl_preview_mode.setText("目前模式：詳細模式")
         self.btn_expand_all.setEnabled(False)
         self.btn_collapse_all.setEnabled(True)
         self.update_preview()
-        self.preview_tree.expandAll()
 
     def _set_compact_preview(self):
         self.preview_compact_mode = True
@@ -800,22 +763,20 @@ class CreateFolderApp(QWidget):
             base_item = self._ensure_child(root_item, ver)
 
         preview_groups, preview_errors = self._preview_groups()
-        all_paths = []
-        for cfg in preview_groups:
-            all_paths.extend(self._group_expanded_paths(cfg))
 
-        self._add_limited_paths(base_item, all_paths, compact_mode=self.preview_compact_mode)
+        if self.preview_compact_mode:
+            self._build_summary_preview(base_item, preview_groups)
+        else:
+            self._build_detailed_preview(base_item, preview_groups)
+
         slot_total, gen_total = self._estimate_folder_counts()
-        self.lbl_preview_stats.setText(f"預估建立：Slot 資料夾 {slot_total} 個，GEN 資料夾 {gen_total} 個")
+        self.lbl_preview_stats.setText(f"預估建立：Slot 資料夾 {slot_total:,} 個 ｜ GEN 資料夾 {gen_total:,} 個")
         if preview_errors:
             lines = "\n".join(f"- {e}" for e in preview_errors[:3])
             self.lbl_preview_warning.setText("Preview 警告：\n" + lines)
         else:
             self.lbl_preview_warning.setText("")
-        if self.preview_compact_mode:
-            self._collapse_preview_to_connector()
-        else:
-            self.preview_tree.expandAll()
+        self.preview_tree.expandAll()
 
     def select_directory(self):
         folder_path = QFileDialog.getExistingDirectory(self, "選擇輸出資料夾")
