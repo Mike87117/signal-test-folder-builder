@@ -566,16 +566,21 @@ class CreateFolderApp(QWidget):
             return
 
         if not compact_mode or len(units) <= self.PREVIEW_LIMIT:
-            display_units = units
             omitted_count = 0
             kept_set = set(id(u) for u in units)
         else:
-            essential = [u for u in units if u["is_rx"] or u["has_children"]]
-            collapsible = [u for u in units if not (u["is_rx"] or u["has_children"])]
-            max_collapsible = max(1, self.PREVIEW_LIMIT - len(essential))
-            kept_collapsible = collapsible[:max_collapsible]
-            omitted_count = len(collapsible) - len(kept_collapsible)
-            kept_set = set(id(u) for u in (essential + kept_collapsible))
+            priority_units = []
+            ordinary_units = []
+            for u in units:
+                if self._is_priority_preview_unit(u):
+                    priority_units.append(u)
+                else:
+                    ordinary_units.append(u)
+
+            remaining_slots = max(0, self.PREVIEW_LIMIT - len(priority_units))
+            kept_ordinary = ordinary_units[:remaining_slots]
+            omitted_count = len(ordinary_units) - len(kept_ordinary)
+            kept_set = set(id(u) for u in (priority_units + kept_ordinary))
 
         inserted_omitted = False
         for u in units:
@@ -598,6 +603,18 @@ class CreateFolderApp(QWidget):
         if not (up.startswith("GEN") or up.startswith("PCIE") or up.startswith("SLOT")):
             return None
         return prefix, num
+
+    def _is_priority_preview_unit(self, unit):
+        if unit["is_rx"]:
+            return True
+        if not unit["has_children"]:
+            return False
+
+        parsed_members = [self._parse_numbered_name(name) for name in unit["member_names"]]
+        return bool(parsed_members) and all(
+            item is not None and item[0].upper().startswith("GEN")
+            for item in parsed_members
+        )
 
     def _natural_key(self, text):
         if text == "RX":
