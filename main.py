@@ -561,44 +561,137 @@ class CreateFolderApp(QWidget):
                 continue
             children_map.setdefault(path[0], []).append(path[1:])
 
-        names = sorted(children_map.keys(), key=self._natural_key)
-        if compact_mode:
-            compact_label = self._compact_range_label(names)
-            if compact_label:
-                # 只有在所有被壓縮節點的下一層結構一致時，才允許壓縮父層
-                # 例如：PCIE1~PCIE5 底下都同樣是 GEN1~GEN5
-                child_signatures = [self._path_signature(children_map[name]) for name in names]
-                if len(set(child_signatures)) == 1:
-                    compact_node = self._ensure_child(root_item, compact_label)
-                    merged_children = []
-                    for name in names:
-                        merged_children.extend([p for p in children_map[name] if p])
-                    self._add_limited_paths(compact_node, merged_children, compact_mode=compact_mode)
-                    return
+        units = self._group_compactable_children(children_map, compact_mode=compact_mode)
+        if not units:
+            return
 
-        display_names = names[: self.PREVIEW_LIMIT] if compact_mode else names
-        for name in display_names:
-            child = self._ensure_child(root_item, name)
-            remain_paths = [p for p in children_map[name] if p]
-            self._add_limited_paths(child, remain_paths, compact_mode=compact_mode)
-        if compact_mode and len(names) > self.PREVIEW_LIMIT:
-            self._ensure_child(root_item, f"... 另有 {len(names) - self.PREVIEW_LIMIT} 個")
+        if not compact_mode or len(units) <= self.PREVIEW_LIMIT:
+            display_units = units
+            omitted_count = 0
+            kept_set = set(id(u) for u in units)
+        else:
+            essential = [u for u in units if u["is_rx"] or u["has_children"]]
+            collapsible = [u for u in units if not (u["is_rx"] or u["has_children"])]
+            max_collapsible = max(1, self.PREVIEW_LIMIT - len(essential))
+            kept_collapsible = collapsible[:max_collapsible]
+            omitted_count = len(collapsible) - len(kept_collapsible)
+            kept_set = set(id(u) for u in (essential + kept_collapsible))
+
+        inserted_omitted = False
+        for u in units:
+            if id(u) in kept_set:
+                child = self._ensure_child(root_item, u["label"])
+                if u["remain_paths"]:
+                    self._add_limited_paths(child, u["remain_paths"], compact_mode=compact_mode)
+            else:
+                if omitted_count > 0 and not inserted_omitted:
+                    self._ensure_child(root_item, f"... 另有 {omitted_count} 個")
+                    inserted_omitted = True
+
+    def _parse_numbered_name(self, name):
+        m = re.match(r"^([A-Za-z_]+)(\d+)$", name or "")
+        if not m:
+            return None
+        prefix = m.group(1)
+        num = int(m.group(2))
+        up = prefix.upper()
+        if not (up.startswith("GEN") or up.startswith("PCIE") or up.startswith("SLOT")):
+            return None
+        return prefix, num
 
     def _natural_key(self, text):
+        if text == "RX":
+            return (1, "RX", -1)
         m = re.match(r"^(.*?)(\d+)$", text or "")
         if not m:
-            return (text, -1)
-        return (m.group(1), int(m.group(2)))
+            return (0, text or "", -1)
+        return (0, m.group(1), int(m.group(2)))
+
+    def _path_signature(self, paths):
+        normalized = sorted(set(tuple(p) for p in paths))
+        return tuple(normalized)
+
+    def _group_compactable_children(self, children_map, compact_mode=True):
+        names = sorted(children_map.keys(), key=self._natural_key)
+        if not compact_mode:
+            units = []
+            for name in names:
+                rem = [p for p in children_map[name] if p]
+                units.append({
+                    "label": name,
+                    "member_names": [name],
+                    "remain_paths": rem,
+                    "has_children": bool(rem),
+                    "is_range": False,
+                    "is_rx": (name == "RX"),
+                })
+            return units
+
+        groups = []
+        current_group = []
+        for name in names:
+            parsed = self._parse_numbered_name(name)
+            sig = self._path_signature(children_map[name])
+            if not current_group:
+                current_group.append((name, parsed, sig))
+            else:
+                prev_name, prev_parsed, prev_sig = current_group[-1]
+                can_merge = (
+                    prev_parsed is not None
+                    and parsed is not None
+                    and parsed[0] == prev_parsed[0]
+                    and parsed[1] == prev_parsed[1] + 1
+                    and sig == prev_sig
+                )
+                if can_merge:
+                    current_group.append((name, parsed, sig))
+                else:
+                    groups.append(current_group)
+                    current_group = [(name, parsed, sig)]
+        if current_group:
+            groups.append(current_group)
+
+        units = []
+        for g in groups:
+            if len(g) >= 2:
+                prefix = g[0][1][0]
+                start_num = g[0][1][1]
+                end_num = g[-1][1][1]
+                label = f"{prefix}{start_num} ~ {prefix}{end_num}"
+                member_names = [item[0] for item in g]
+                rem = []
+                for m_name in member_names:
+                    rem.extend([p for p in children_map[m_name] if p])
+                units.append({
+                    "label": label,
+                    "member_names": member_names,
+                    "remain_paths": rem,
+                    "has_children": bool(rem),
+                    "is_range": True,
+                    "is_rx": False,
+                })
+            else:
+                name = g[0][0]
+                rem = [p for p in children_map[name] if p]
+                units.append({
+                    "label": name,
+                    "member_names": [name],
+                    "remain_paths": rem,
+                    "has_children": bool(rem),
+                    "is_range": False,
+                    "is_rx": (name == "RX"),
+                })
+        return units
 
     def _compact_range_label(self, names):
         if len(names) < 2:
             return None
         parsed = []
         for name in names:
-            m = re.match(r"^([A-Za-z_]+)(\d+)$", name)
-            if not m:
+            item = self._parse_numbered_name(name)
+            if not item:
                 return None
-            parsed.append((m.group(1), int(m.group(2))))
+            parsed.append(item)
         prefixes = {p for p, _ in parsed}
         if len(prefixes) != 1:
             return None
@@ -606,16 +699,7 @@ class CreateFolderApp(QWidget):
         if nums != list(range(nums[0], nums[-1] + 1)):
             return None
         prefix = parsed[0][0]
-        if not (prefix.upper().startswith("GEN") or prefix.upper().startswith("PCIE") or prefix.upper().startswith("SLOT")):
-            return None
         return f"{prefix}{nums[0]} ~ {prefix}{nums[-1]}"
-
-    def _path_signature(self, paths):
-        normalized = []
-        for p in paths:
-            normalized.append(tuple(p))
-        normalized.sort()
-        return tuple(normalized)
 
     def _estimate_folder_counts(self):
         valid_groups, _ = self._preview_groups()
