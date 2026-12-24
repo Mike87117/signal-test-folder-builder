@@ -37,6 +37,7 @@ class CreateFolderApp(QWidget):
     PATH_PLACEHOLDER = "尚未選擇路徑"
     PREVIEW_LIMIT = 5
     CONNECTOR_DEPTH = 6
+    WINDOWS_RESERVED_NAME = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", re.IGNORECASE)
 
     def __init__(self):
         super().__init__()
@@ -229,7 +230,30 @@ class CreateFolderApp(QWidget):
     def sanitize_name(self, name):
         if not name:
             return ""
-        return re.sub(r'[\\/:*?"<>|]', "_", name).strip()
+        clean = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name).strip()
+        # "." / ".." 會指向目前或上層目錄，不能直接當資料夾名稱
+        if clean and not clean.strip(". "):
+            return "_" * len(clean)
+        # Windows 會自動移除結尾的句點與空白，先移除以免名稱與實際資料夾不一致
+        clean = clean.rstrip(". ")
+        if self.WINDOWS_RESERVED_NAME.fullmatch(clean):
+            return f"_{clean}"
+        return clean
+
+    def _slot_name(self, slot_prefix, number):
+        joiner = "_" if slot_prefix and slot_prefix[-1].isdigit() else ""
+        return self.sanitize_name(f"{slot_prefix}{joiner}{number}")
+
+    def _slot_leaves(self, gen_numbers):
+        """每個 Slot 底下的測試項目，以 (GEN, 測試項目) 表示。"""
+        leaves = []
+        for g in gen_numbers:
+            if g == 6:
+                leaves.extend([("GEN6", "RLM"), ("GEN6", "SQ")])
+            else:
+                leaves.append((f"GEN{g}", ""))
+        leaves.append(("", "RX"))
+        return leaves
 
     def _parse_multiline(self, text):
         values = []
@@ -381,7 +405,7 @@ class CreateFolderApp(QWidget):
             display_name = self._group_display_label(g, idx)
 
             if not slot_prefix:
-                if any([slot_list_text, gen_list_text]):
+                if any([g.get("card"), g.get("vendors"), g.get("cables"), g.get("connectors"), slot_list_text, gen_list_text]):
                     errors.append(f"{display_name}: Slot 名稱必填")
                 continue
 
@@ -416,7 +440,7 @@ class CreateFolderApp(QWidget):
                     "gen_list": gen_list_text,
                     "slot_numbers": slot_numbers,
                     "slot_names": (
-                        [f"{slot_prefix}{'_' if slot_prefix and slot_prefix[-1].isdigit() else ''}{n}" for n in slot_numbers]
+                        [self._slot_name(slot_prefix, n) for n in slot_numbers]
                         if slot_numbers else [slot_prefix]
                     ),
                     "gen_numbers": gen_numbers,
@@ -475,57 +499,7 @@ class CreateFolderApp(QWidget):
         return []
 
     def _preview_groups(self):
-        preview_groups = []
-        errors = []
-        for idx, g in enumerate(self.groups):
-            display_name = self._group_display_label(g, idx)
-            slot_prefix = self.sanitize_name(str(g.get("slot_prefix", "")).strip())
-            if not slot_prefix:
-                continue
-
-            slot_list_text = str(g.get("slot_list", "")).strip()
-            gen_list_text = str(g.get("gen_list", "")).strip()
-            try:
-                slot_numbers = self._parse_slot_numbers(slot_list_text)
-            except ValueError as ve:
-                msg = str(ve)
-                if "反向" in msg or "Slot 編號必填" in msg:
-                    errors.append(f"{display_name}: {msg}")
-                else:
-                    errors.append(f"{display_name}: Slot 編號格式錯誤")
-                continue
-
-            try:
-                gen_numbers = self._parse_gen_numbers(gen_list_text)
-            except ValueError as ve:
-                msg = str(ve)
-                if "反向" in msg or "不可只填一個" in msg:
-                    errors.append(f"{display_name}: {msg}")
-                else:
-                    errors.append(f"{display_name}: GEN 編號格式錯誤")
-                continue
-
-            preview_groups.append(
-                {
-                    "index": idx,
-                    "card": self.sanitize_name(g.get("card", "")),
-                    "vendors": list(g.get("vendors", [])),
-                    "cables": list(g.get("cables", [])),
-                    "connectors": list(g.get("connectors", [])),
-                    "slot_prefix": slot_prefix,
-                    "slot_list": slot_list_text,
-                    "gen_list": gen_list_text,
-                    "slot_numbers": slot_numbers,
-                    "slot_names": (
-                        [f"{slot_prefix}{'_' if slot_prefix and slot_prefix[-1].isdigit() else ''}{n}" for n in slot_numbers]
-                        if slot_numbers else [slot_prefix]
-                    ),
-                    "gen_numbers": gen_numbers,
-                    "gen_start": min(gen_numbers) if gen_numbers else None,
-                    "gen_end": max(gen_numbers) if gen_numbers else None,
-                }
-            )
-        return preview_groups, errors
+        return self._validated_groups(include_errors=True)
 
     def _looks_like_numbered_slot(self, slot_prefix):
         return slot_prefix.upper() in ["PCIE", "M2", "SLOT"]
@@ -611,7 +585,6 @@ class CreateFolderApp(QWidget):
     def _build_slot_summary(self, parent_item, cfg):
         slot_prefix = cfg["slot_prefix"]
         slot_numbers = cfg["slot_numbers"]
-        joiner = "_" if slot_prefix and slot_prefix[-1].isdigit() else ""
 
         if not slot_numbers:
             name = cfg["slot_names"][0] if cfg["slot_names"] else slot_prefix
@@ -635,9 +608,9 @@ class CreateFolderApp(QWidget):
 
         for run in runs:
             if len(run) >= 2:
-                label = f"{slot_prefix}{joiner}{run[0]} ~ {slot_prefix}{joiner}{run[-1]}"
+                label = f"{self._slot_name(slot_prefix, run[0])} ~ {self._slot_name(slot_prefix, run[-1])}"
             else:
-                label = f"{slot_prefix}{joiner}{run[0]}"
+                label = self._slot_name(slot_prefix, run[0])
             slot_item = self._ensure_child(parent_item, label)
             self._build_gen_summary(slot_item, cfg["gen_numbers"])
 
@@ -730,7 +703,6 @@ class CreateFolderApp(QWidget):
         vendors = cfg["vendors"] if cfg["vendors"] else [""]
         cables = cfg["cables"] if cfg["cables"] else [""]
         connectors = cfg["connectors"] if cfg["connectors"] else [""]
-        joiner = "_" if cfg["slot_prefix"] and cfg["slot_prefix"][-1].isdigit() else ""
 
         for mb in mainboard_vendors:
             for v in vendors:
@@ -739,14 +711,8 @@ class CreateFolderApp(QWidget):
                         base = [p for p in [mb, cfg["card"], v, c, k] if p]
                         for slot_name in cfg["slot_names"]:
                             slot_path = base + [slot_name]
-                            paths.append(slot_path + ["RX"])
-                            if cfg["gen_numbers"]:
-                                for g in cfg["gen_numbers"]:
-                                    if g == 6:
-                                        paths.append(slot_path + ["GEN6", "RLM"])
-                                        paths.append(slot_path + ["GEN6", "SQ"])
-                                    else:
-                                        paths.append(slot_path + [f"GEN{g}"])
+                            for leaf in self._slot_leaves(cfg["gen_numbers"]):
+                                paths.append(slot_path + [p for p in leaf if p])
         return paths
 
     def update_preview(self):
@@ -881,19 +847,14 @@ class CreateFolderApp(QWidget):
             vendors = cfg["vendors"] if cfg["vendors"] else [""]
             cables = cfg["cables"] if cfg["cables"] else [""]
             connectors = cfg["connectors"] if cfg["connectors"] else [""]
-            joiner = "_" if cfg["slot_prefix"] and cfg["slot_prefix"][-1].isdigit() else ""
 
             for mb in mainboard_vendors:
                 for v in vendors:
                     for c in cables:
                         for k in connectors:
                             for slot_name in cfg["slot_names"]:
-                                if not cfg["gen_numbers"]:
-                                    rows.append([mb, cfg["card"], v, c, k, slot_name, "", "", "", "", ""])
-                                else:
-                                    for g in cfg["gen_numbers"]:
-                                        gen_name = f"GEN{g}"
-                                        rows.append([mb, cfg["card"], v, c, k, slot_name, gen_name, "", "", "", ""])
+                                for gen_name, item in self._slot_leaves(cfg["gen_numbers"]):
+                                    rows.append([mb, cfg["card"], v, c, k, slot_name, gen_name, item, "", "", "", ""])
         return rows
 
     def export_test_list_xlsx(self):
@@ -928,6 +889,7 @@ class CreateFolderApp(QWidget):
                 "Connector",
                 "Slot",
                 "GEN",
+                "Test Item",
                 "Result",
                 "Tester",
                 "Date",
@@ -952,7 +914,7 @@ class CreateFolderApp(QWidget):
                     max_len = max(max_len, len(str(cell.value)))
                 ws.column_dimensions[col_letter].width = min(max_len + 2, 80)
 
-            result_col = "H"
+            result_col = get_column_letter(headers.index("Result") + 1)
             dv = DataValidation(type="list", formula1='"PASS,FAIL,NA,BLOCK"', allow_blank=True)
             ws.add_data_validation(dv)
             dv.add(f"{result_col}2:{result_col}{ws.max_row}")
@@ -971,15 +933,16 @@ class CreateFolderApp(QWidget):
             summary = wb.create_sheet("Summary")
             summary["A1"] = "Total Cases"
             summary["B1"] = ws.max_row - 1
-            summary["A2"] = "PASS Count"
-            summary["B2"] = '=COUNTIF(\'Test Matrix\'!H:H,"PASS")'
-            summary["A3"] = "FAIL Count"
-            summary["B3"] = '=COUNTIF(\'Test Matrix\'!H:H,"FAIL")'
-            summary["A4"] = "PASS Rate"
-            summary["B4"] = '=IF(B1=0,0,B2/B1)'
-            summary["B4"].number_format = "0.00%"
-            for c in ["A1", "A2", "A3", "A4"]:
-                summary[c].font = Font(bold=True)
+            for row_idx, result in enumerate(["PASS", "FAIL", "NA", "BLOCK"], start=2):
+                summary[f"A{row_idx}"] = f"{result} Count"
+                summary[f"B{row_idx}"] = f"=COUNTIF('Test Matrix'!{result_col}:{result_col},\"{result}\")"
+            summary["A6"] = "Untested Count"
+            summary["B6"] = "=B1-SUM(B2:B5)"
+            summary["A7"] = "PASS Rate"
+            summary["B7"] = "=IF(B1=0,0,B2/B1)"
+            summary["B7"].number_format = "0.00%"
+            for row_idx in range(1, 8):
+                summary[f"A{row_idx}"].font = Font(bold=True)
             summary.column_dimensions["A"].width = 18
             summary.column_dimensions["B"].width = 18
 
