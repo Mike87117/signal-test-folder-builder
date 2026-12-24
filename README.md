@@ -54,11 +54,21 @@ DUT_A/
                     └── Conn_A/
                         ├── PCIE1/
                         │   ├── GEN4/
-                        │   └── GEN5/
+                        │   ├── GEN5/
+                        │   └── RX/
                         └── PCIE2/
                             ├── GEN4/
-                            └── GEN5/
+                            ├── GEN5/
+                            └── RX/
 ```
+
+每個 Slot 都會建立 `RX` 資料夾；GEN6 底下會另外建立 `RLM` 與 `SQ`。
+
+## 名稱規則
+
+- 一組設定只要填了任何欄位，就必須填寫 Slot 名稱，否則會提示錯誤。
+- `\ / : * ? " < > |` 會自動換成 `_`，結尾的句點會移除。
+- `.`、`..` 會換成底線；`CON`、`COM1` 等 Windows 保留名稱前面會加上 `_`。
 
 ## 編號輸入規則
 
@@ -136,6 +146,7 @@ signal-test-folder-builder/
 - Connector
 - Slot
 - GEN
+- Test Item（GEN6 的 `RLM`、`SQ`，以及每個 Slot 的 `RX`）
 - Result
 - Tester
 - Date
@@ -148,7 +159,10 @@ signal-test-folder-builder/
 - Total Cases
 - PASS Count
 - FAIL Count
-- PASS Rate
+- NA Count
+- BLOCK Count
+- Untested Count
+- PASS Rate（PASS / Total Cases）
 
 ## 開發備註
 
