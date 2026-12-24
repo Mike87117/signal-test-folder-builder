@@ -109,13 +109,24 @@ pip install PySide6 openpyxl
 python main.py
 ```
 
-## 建議專案結構
+## 執行測試
+
+```bash
+python -m unittest
+```
+
+測試會以 offscreen 模式操作介面，不會跳出視窗。
+
+## 專案結構
 
 ```text
 signal-test-folder-builder/
 ├── README.md
 ├── requirements.txt
-├── main.py
+├── main.py          # GUI
+├── core.py          # 命名、編號解析、測試組合與設定檔規則
+├── xlsx_export.py   # 產生測試清單 XLSX
+├── tests/
 └── .gitignore
 ```
 
@@ -175,9 +186,7 @@ signal-test-folder-builder/
 
 ## 後續可改進方向
 
-- 將 UI 與資料處理邏輯拆成不同檔案，方便維護。
 - 新增 `requirements.txt` 與版本鎖定。
 - 新增範例 JSON 設定檔。
 - 新增英文版介面或 README，方便公開分享。
 - 加入 PyInstaller 打包流程，讓沒有 Python 環境的使用者也能執行。
-- 加入單元測試，特別是 Slot / GEN 編號解析邏輯。

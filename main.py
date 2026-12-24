@@ -4,11 +4,6 @@ import re
 import sys
 from pathlib import Path
 
-from openpyxl import Workbook
-from openpyxl.formatting.rule import FormulaRule
-from openpyxl.styles import Font, PatternFill
-from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.datavalidation import DataValidation
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
@@ -32,12 +27,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import core
+from xlsx_export import build_workbook
+
 
 class CreateFolderApp(QWidget):
     PATH_PLACEHOLDER = "尚未選擇路徑"
-    PREVIEW_LIMIT = 5
-    CONNECTOR_DEPTH = 6
-    WINDOWS_RESERVED_NAME = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", re.IGNORECASE)
 
     def __init__(self):
         super().__init__()
@@ -227,58 +222,11 @@ class CreateFolderApp(QWidget):
         self.btn_expand_all.clicked.connect(self._set_detailed_preview)
         self.btn_collapse_all.clicked.connect(self._set_compact_preview)
 
-    def sanitize_name(self, name):
-        if not name:
-            return ""
-        clean = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name).strip()
-        # "." / ".." 會指向目前或上層目錄，不能直接當資料夾名稱
-        if clean and not clean.strip(". "):
-            return "_" * len(clean)
-        # Windows 會自動移除結尾的句點與空白，先移除以免名稱與實際資料夾不一致
-        clean = clean.rstrip(". ")
-        if self.WINDOWS_RESERVED_NAME.fullmatch(clean):
-            return f"_{clean}"
-        return clean
-
-    def _slot_name(self, slot_prefix, number):
-        joiner = "_" if slot_prefix and slot_prefix[-1].isdigit() else ""
-        return self.sanitize_name(f"{slot_prefix}{joiner}{number}")
-
-    def _slot_leaves(self, gen_numbers):
-        """每個 Slot 底下的測試項目，以 (GEN, 測試項目) 表示。"""
-        leaves = []
-        for g in gen_numbers:
-            if g == 6:
-                leaves.extend([("GEN6", "RLM"), ("GEN6", "SQ")])
-            else:
-                leaves.append((f"GEN{g}", ""))
-        leaves.append(("", "RX"))
-        return leaves
-
-    def _parse_multiline(self, text):
-        values = []
-        for token in re.split(r"[\n,;、]+", text):
-            clean = self.sanitize_name(token.strip())
-            if clean and clean not in values:
-                values.append(clean)
-        return values
-
-    def _new_group(self):
-        return {
-            "card": "",
-            "vendors": [],
-            "cables": [],
-            "connectors": [],
-            "slot_prefix": "",
-            "slot_list": "",
-            "gen_list": "",
-        }
-
     def _refresh_group_list(self):
         self.list_groups.blockSignals(True)
         self.list_groups.clear()
         for i, g in enumerate(self.groups):
-            label = self._group_display_label(g, i)
+            label = core.group_display_label(g, i)
             self.list_groups.addItem(QListWidgetItem(label))
         self.list_groups.blockSignals(False)
 
@@ -289,21 +237,12 @@ class CreateFolderApp(QWidget):
         if not item:
             return
         g = self.groups[idx]
-        label = self._group_display_label(g, idx)
+        label = core.group_display_label(g, idx)
         item.setText(label)
-
-    def _group_display_label(self, group, index):
-        card = self.sanitize_name(group.get("card", "")).strip()
-        slot_prefix = self.sanitize_name(group.get("slot_prefix", "")).strip()
-        if card:
-            return card
-        if slot_prefix:
-            return f"Slot: {slot_prefix}"
-        return f"未命名設定 {index + 1}"
 
     def add_group(self):
         self.save_current_group()
-        self.groups.append(self._new_group())
+        self.groups.append(core.new_group())
         self._refresh_group_list()
         self.list_groups.setCurrentRow(len(self.groups) - 1)
 
@@ -333,7 +272,7 @@ class CreateFolderApp(QWidget):
             return
         del self.groups[self.current_group_index]
         if not self.groups:
-            self.groups.append(self._new_group())
+            self.groups.append(core.new_group())
         self._refresh_group_list()
         self.list_groups.setCurrentRow(min(self.current_group_index, len(self.groups) - 1))
 
@@ -343,7 +282,7 @@ class CreateFolderApp(QWidget):
         reply = QMessageBox.question(self, "確認", "確定要清空目前設定嗎？")
         if reply != QMessageBox.StandardButton.Yes:
             return
-        self.groups[self.current_group_index] = self._new_group()
+        self.groups[self.current_group_index] = core.new_group()
         self.load_current_group()
         self._update_group_list_label(self.current_group_index)
         self.update_preview()
@@ -352,7 +291,7 @@ class CreateFolderApp(QWidget):
         reply = QMessageBox.question(self, "確認", "確定要清空全部設定嗎？")
         if reply != QMessageBox.StandardButton.Yes:
             return
-        self.groups = [self._new_group()]
+        self.groups = [core.new_group()]
         self._refresh_group_list()
         self.list_groups.setCurrentRow(0)
         self.update_preview()
@@ -384,122 +323,16 @@ class CreateFolderApp(QWidget):
             return
 
         g = self.groups[self.current_group_index]
-        g["card"] = self.sanitize_name(self.edit_card.text().strip())
-        g["vendors"] = self._parse_multiline(self.txt_vendors.toPlainText())
-        g["cables"] = self._parse_multiline(self.txt_cables.toPlainText())
-        g["connectors"] = self._parse_multiline(self.txt_connectors.toPlainText())
-        g["slot_prefix"] = self.sanitize_name(self.edit_slot_prefix.text().strip())
+        g["card"] = core.sanitize_name(self.edit_card.text().strip())
+        g["vendors"] = core.parse_multiline(self.txt_vendors.toPlainText())
+        g["cables"] = core.parse_multiline(self.txt_cables.toPlainText())
+        g["connectors"] = core.parse_multiline(self.txt_connectors.toPlainText())
+        g["slot_prefix"] = core.sanitize_name(self.edit_slot_prefix.text().strip())
         g["slot_list"] = self.edit_slot_list.text().strip()
         g["gen_list"] = self.edit_gen_list.text().strip()
 
         self._update_group_list_label(self.current_group_index)
         self.update_preview()
-
-    def _validated_groups(self, include_errors=False):
-        valid = []
-        errors = []
-        for idx, g in enumerate(self.groups):
-            slot_prefix = self.sanitize_name(str(g.get("slot_prefix", "")).strip())
-            slot_list_text = str(g.get("slot_list", "")).strip()
-            gen_list_text = str(g.get("gen_list", "")).strip()
-            display_name = self._group_display_label(g, idx)
-
-            if not slot_prefix:
-                if any([g.get("card"), g.get("vendors"), g.get("cables"), g.get("connectors"), slot_list_text, gen_list_text]):
-                    errors.append(f"{display_name}: Slot 名稱必填")
-                continue
-
-            try:
-                slot_numbers = self._parse_slot_numbers(slot_list_text)
-            except ValueError as ve:
-                msg = str(ve)
-                if "反向" in msg or "Slot 編號必填" in msg:
-                    errors.append(f"{display_name}: {msg}")
-                else:
-                    errors.append(f"{display_name}: Slot 編號格式錯誤")
-                continue
-            try:
-                gen_numbers = self._parse_gen_numbers(gen_list_text)
-            except ValueError as ve:
-                msg = str(ve)
-                if "反向" in msg:
-                    errors.append(f"{display_name}: {msg}")
-                else:
-                    errors.append(f"{display_name}: GEN 編號格式錯誤")
-                continue
-
-            valid.append(
-                {
-                    "index": idx,
-                    "card": self.sanitize_name(g.get("card", "")),
-                    "vendors": list(g.get("vendors", [])),
-                    "cables": list(g.get("cables", [])),
-                    "connectors": list(g.get("connectors", [])),
-                    "slot_prefix": slot_prefix,
-                    "slot_list": slot_list_text,
-                    "gen_list": gen_list_text,
-                    "slot_numbers": slot_numbers,
-                    "slot_names": (
-                        [self._slot_name(slot_prefix, n) for n in slot_numbers]
-                        if slot_numbers else [slot_prefix]
-                    ),
-                    "gen_numbers": gen_numbers,
-                    "gen_start": min(gen_numbers) if gen_numbers else None,
-                    "gen_end": max(gen_numbers) if gen_numbers else None,
-                }
-            )
-        if include_errors:
-            return valid, errors
-        return valid
-
-    def _parse_number_list(self, text, label):
-        if not text.strip():
-            return []
-        if re.search(r"[^0-9,\-;、\s]", text):
-            raise ValueError(f"{label}只允許數字、逗號、分號、頓號、換行、dash")
-
-        numbers = []
-        seen = set()
-        parts = re.split(r"[,;、\n]+", text)
-        for raw in parts:
-            token = raw.strip()
-            if not token:
-                continue
-            if "-" in token:
-                m = re.fullmatch(r"(\d+)\s*-\s*(\d+)", token)
-                if not m:
-                    raise ValueError(f"{label}範圍格式錯誤：{token}")
-                s_num = int(m.group(1))
-                e_num = int(m.group(2))
-                if e_num < s_num:
-                    raise ValueError(f"{label}範圍不可反向：{token}")
-                for n in range(s_num, e_num + 1):
-                    if n not in seen:
-                        seen.add(n)
-                        numbers.append(n)
-            else:
-                if not token.isdigit():
-                    raise ValueError(f"{label}格式錯誤：{token}")
-                n = int(token)
-                if n not in seen:
-                    seen.add(n)
-                    numbers.append(n)
-        if not numbers:
-            raise ValueError(f"{label}解析後不可為空")
-        return sorted(numbers)
-
-    def _parse_slot_numbers(self, slot_list_text):
-        if slot_list_text.strip():
-            return self._parse_number_list(slot_list_text, "Slot 編號")
-        return []
-
-    def _parse_gen_numbers(self, gen_list_text):
-        if gen_list_text.strip():
-            return self._parse_number_list(gen_list_text, "GEN 編號")
-        return []
-
-    def _preview_groups(self):
-        return self._validated_groups(include_errors=True)
 
     def _looks_like_numbered_slot(self, slot_prefix):
         return slot_prefix.upper() in ["PCIE", "M2", "SLOT"]
@@ -508,7 +341,7 @@ class CreateFolderApp(QWidget):
         warnings = []
         for cfg in groups:
             if not cfg["slot_numbers"] and self._looks_like_numbered_slot(cfg["slot_prefix"]):
-                warnings.append(f"- {self._group_display_label(self.groups[cfg['index']], cfg['index'])}: Slot: {cfg['slot_prefix']}")
+                warnings.append(f"- {core.group_display_label(self.groups[cfg['index']], cfg['index'])}: Slot: {cfg['slot_prefix']}")
         if not warnings:
             return True
         msg = (
@@ -608,21 +441,21 @@ class CreateFolderApp(QWidget):
 
         for run in runs:
             if len(run) >= 2:
-                label = f"{self._slot_name(slot_prefix, run[0])} ~ {self._slot_name(slot_prefix, run[-1])}"
+                label = f"{core.slot_name(slot_prefix, run[0])} ~ {core.slot_name(slot_prefix, run[-1])}"
             else:
-                label = self._slot_name(slot_prefix, run[0])
+                label = core.slot_name(slot_prefix, run[0])
             slot_item = self._ensure_child(parent_item, label)
             self._build_gen_summary(slot_item, cfg["gen_numbers"])
 
     def _build_summary_preview(self, base_item, preview_groups):
-        mainboard_vendors = self._parse_multiline(self.txt_mainboard_vendors.toPlainText())
+        mainboard_vendors = self._mainboard_vendors()
 
         for cfg in preview_groups:
             card = cfg["card"]
             if card:
                 group_label = card
             else:
-                group_label = self._group_display_label(self.groups[cfg["index"]], cfg["index"])
+                group_label = core.group_display_label(self.groups[cfg["index"]], cfg["index"])
 
             group_item = QTreeWidgetItem([group_label])
             base_item.addChild(group_item)
@@ -656,31 +489,11 @@ class CreateFolderApp(QWidget):
                 self._add_detailed_paths(child, remain_paths)
 
     def _build_detailed_preview(self, base_item, preview_groups):
-        all_paths = []
-        for cfg in preview_groups:
-            all_paths.extend(self._group_expanded_paths(cfg))
-        self._add_detailed_paths(base_item, all_paths)
+        rows = core.matrix_rows(self._mainboard_vendors(), preview_groups)
+        self._add_detailed_paths(base_item, [core.folder_parts(row) for row in rows])
 
-    def _add_limited_paths(self, root_item, paths, compact_mode=False):
-        self._add_detailed_paths(root_item, paths)
-
-    def _estimate_folder_counts(self):
-        valid_groups, _ = self._preview_groups()
-        mainboard_vendors = self._parse_multiline(self.txt_mainboard_vendors.toPlainText())
-        mainboard_vendors = mainboard_vendors if mainboard_vendors else [""]
-
-        slot_total = 0
-        gen_total = 0
-        for cfg in valid_groups:
-            mb_cnt = len(mainboard_vendors)
-            v_cnt = len(cfg["vendors"]) if cfg["vendors"] else 1
-            c_cnt = len(cfg["cables"]) if cfg["cables"] else 1
-            k_cnt = len(cfg["connectors"]) if cfg["connectors"] else 1
-            slot_cnt = len(cfg["slot_names"])
-            combo_cnt = mb_cnt * v_cnt * c_cnt * k_cnt
-            slot_total += combo_cnt * slot_cnt
-            gen_total += combo_cnt * slot_cnt * len(cfg["gen_numbers"])
-        return slot_total, gen_total
+    def _mainboard_vendors(self):
+        return core.parse_multiline(self.txt_mainboard_vendors.toPlainText())
 
     def _set_detailed_preview(self):
         self.preview_compact_mode = False
@@ -696,30 +509,11 @@ class CreateFolderApp(QWidget):
         self.btn_expand_all.setEnabled(True)
         self.update_preview()
 
-    def _group_expanded_paths(self, cfg):
-        paths = []
-        mainboard_vendors = self._parse_multiline(self.txt_mainboard_vendors.toPlainText())
-        mainboard_vendors = mainboard_vendors if mainboard_vendors else [""]
-        vendors = cfg["vendors"] if cfg["vendors"] else [""]
-        cables = cfg["cables"] if cfg["cables"] else [""]
-        connectors = cfg["connectors"] if cfg["connectors"] else [""]
-
-        for mb in mainboard_vendors:
-            for v in vendors:
-                for c in cables:
-                    for k in connectors:
-                        base = [p for p in [mb, cfg["card"], v, c, k] if p]
-                        for slot_name in cfg["slot_names"]:
-                            slot_path = base + [slot_name]
-                            for leaf in self._slot_leaves(cfg["gen_numbers"]):
-                                paths.append(slot_path + [p for p in leaf if p])
-        return paths
-
     def update_preview(self):
         self.preview_tree.clear()
 
-        dut = self.sanitize_name(self.edit_dut.text().strip()) or "DUT"
-        ver = self.sanitize_name(self.edit_ver.text().strip())
+        dut = core.sanitize_name(self.edit_dut.text().strip()) or "DUT"
+        ver = core.sanitize_name(self.edit_ver.text().strip())
 
         root_item = QTreeWidgetItem([dut])
         self.preview_tree.addTopLevelItem(root_item)
@@ -728,14 +522,14 @@ class CreateFolderApp(QWidget):
         if ver:
             base_item = self._ensure_child(root_item, ver)
 
-        preview_groups, preview_errors = self._preview_groups()
+        preview_groups, preview_errors = core.validate_groups(self.groups)
 
         if self.preview_compact_mode:
             self._build_summary_preview(base_item, preview_groups)
         else:
             self._build_detailed_preview(base_item, preview_groups)
 
-        slot_total, gen_total = self._estimate_folder_counts()
+        slot_total, gen_total = core.count_folders(self._mainboard_vendors(), preview_groups)
         self.lbl_preview_stats.setText(f"預估建立：Slot 資料夾 {slot_total:,} 個 ｜ GEN 資料夾 {gen_total:,} 個")
         if preview_errors:
             lines = "\n".join(f"- {e}" for e in preview_errors[:3])
@@ -755,27 +549,15 @@ class CreateFolderApp(QWidget):
         if not path:
             return
 
-        payload_groups = []
-        for g in self.groups:
-            payload_groups.append(
-                {
-                    "card": self.sanitize_name(g.get("card", "")),
-                    "vendors": list(g.get("vendors", [])),
-                    "cables": list(g.get("cables", [])),
-                    "connectors": list(g.get("connectors", [])),
-                    "slot_prefix": self.sanitize_name(g.get("slot_prefix", "")),
-                    "slot_list": str(g.get("slot_list", "")).strip(),
-                    "gen_list": str(g.get("gen_list", "")).strip(),
-                }
-            )
-
-        data = {
-            "dut": self.sanitize_name(self.edit_dut.text().strip()),
-            "version": self.sanitize_name(self.edit_ver.text().strip()),
-            "output_path": "" if self.lbl_path.text() == self.PATH_PLACEHOLDER else self.lbl_path.text(),
-            "mainboard_vendors": self._parse_multiline(self.txt_mainboard_vendors.toPlainText()),
-            "groups": payload_groups,
-        }
+        data = core.normalize_config(
+            {
+                "dut": self.edit_dut.text(),
+                "version": self.edit_ver.text(),
+                "output_path": "" if self.lbl_path.text() == self.PATH_PLACEHOLDER else self.lbl_path.text(),
+                "mainboard_vendors": self._mainboard_vendors(),
+                "groups": self.groups,
+            }
+        )
 
         try:
             with open(path, "w", encoding="utf-8") as f:
@@ -790,45 +572,15 @@ class CreateFolderApp(QWidget):
             return
 
         try:
+            # 全部解析成功才更新畫面，避免壞掉的設定檔清掉目前內容
             with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+                data = core.normalize_config(json.load(f))
 
-            self.edit_dut.setText(self.sanitize_name(str(data.get("dut", ""))))
-            self.edit_ver.setText(self.sanitize_name(str(data.get("version", ""))))
-            output_path = str(data.get("output_path", "")).strip()
-            self.lbl_path.setText(output_path if output_path else self.PATH_PLACEHOLDER)
-            self.txt_mainboard_vendors.setPlainText("\n".join(
-                [self.sanitize_name(str(v)) for v in data.get("mainboard_vendors", []) if self.sanitize_name(str(v))]
-            ))
-
-            self.groups = []
-            for g in data.get("groups", []):
-                slot_list = str(g.get("slot_list", "")).strip()
-                gen_list = str(g.get("gen_list", "")).strip()
-                if not slot_list:
-                    s_start = g.get("slot_start", "")
-                    s_end = g.get("slot_end", "")
-                    if str(s_start).strip() != "" and str(s_end).strip() != "":
-                        slot_list = f"{s_start}-{s_end}"
-                if not gen_list:
-                    g_start = g.get("gen_start", "")
-                    g_end = g.get("gen_end", "")
-                    if str(g_start).strip() != "" and str(g_end).strip() != "":
-                        gen_list = f"{g_start}-{g_end}"
-                self.groups.append(
-                    {
-                        "card": self.sanitize_name(str(g.get("card", ""))),
-                        "vendors": [self.sanitize_name(str(v)) for v in g.get("vendors", []) if self.sanitize_name(str(v))],
-                        "cables": [self.sanitize_name(str(v)) for v in g.get("cables", []) if self.sanitize_name(str(v))],
-                        "connectors": [self.sanitize_name(str(v)) for v in g.get("connectors", []) if self.sanitize_name(str(v))],
-                        "slot_prefix": self.sanitize_name(str(g.get("slot_prefix", ""))),
-                        "slot_list": slot_list,
-                        "gen_list": gen_list,
-                    }
-                )
-
-            if not self.groups:
-                self.groups.append(self._new_group())
+            self.edit_dut.setText(data["dut"])
+            self.edit_ver.setText(data["version"])
+            self.lbl_path.setText(data["output_path"] or self.PATH_PLACEHOLDER)
+            self.txt_mainboard_vendors.setPlainText("\n".join(data["mainboard_vendors"]))
+            self.groups = data["groups"] or [core.new_group()]
 
             self._refresh_group_list()
             self.list_groups.setCurrentRow(0)
@@ -836,26 +588,6 @@ class CreateFolderApp(QWidget):
             QMessageBox.information(self, "完成", "JSON 匯入完成")
         except Exception as e:
             QMessageBox.critical(self, "錯誤", str(e))
-
-    def _test_list_rows(self):
-        rows = []
-        valid_groups = self._validated_groups()
-        mainboard_vendors = self._parse_multiline(self.txt_mainboard_vendors.toPlainText())
-        mainboard_vendors = mainboard_vendors if mainboard_vendors else [""]
-
-        for cfg in valid_groups:
-            vendors = cfg["vendors"] if cfg["vendors"] else [""]
-            cables = cfg["cables"] if cfg["cables"] else [""]
-            connectors = cfg["connectors"] if cfg["connectors"] else [""]
-
-            for mb in mainboard_vendors:
-                for v in vendors:
-                    for c in cables:
-                        for k in connectors:
-                            for slot_name in cfg["slot_names"]:
-                                for gen_name, item in self._slot_leaves(cfg["gen_numbers"]):
-                                    rows.append([mb, cfg["card"], v, c, k, slot_name, gen_name, item, "", "", "", ""])
-        return rows
 
     def export_test_list_xlsx(self):
         self.save_current_group()
@@ -865,88 +597,18 @@ class CreateFolderApp(QWidget):
         if not path.lower().endswith(".xlsx"):
             path += ".xlsx"
 
-        _, errors = self._validated_groups(include_errors=True)
+        valid_groups, errors = core.validate_groups(self.groups)
         if errors:
             return QMessageBox.warning(self, "輸入有誤", "請先修正以下問題：\n" + "\n".join(errors[:10]))
-        valid_groups = self._validated_groups()
         if not self._confirm_blank_slot_numbers(valid_groups, "匯出"):
             return
 
-        rows = self._test_list_rows()
+        rows = core.matrix_rows(self._mainboard_vendors(), valid_groups)
         if not rows:
             return QMessageBox.information(self, "提醒", "目前沒有可匯出的有效測試資料")
 
         try:
-            wb = Workbook()
-            ws = wb.active
-            ws.title = "Test Matrix"
-
-            headers = [
-                "Mainboard Vendor",
-                "Card",
-                "Card Vendor",
-                "Cable",
-                "Connector",
-                "Slot",
-                "GEN",
-                "Test Item",
-                "Result",
-                "Tester",
-                "Date",
-                "Note",
-            ]
-            ws.append(headers)
-            for row in rows:
-                ws.append(row)
-
-            for cell in ws[1]:
-                cell.font = Font(bold=True)
-
-            ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{ws.max_row}"
-            ws.freeze_panes = "A2"
-
-            for col_idx in range(1, len(headers) + 1):
-                col_letter = get_column_letter(col_idx)
-                max_len = len(headers[col_idx - 1])
-                for cell in ws[col_letter]:
-                    if cell.value is None:
-                        continue
-                    max_len = max(max_len, len(str(cell.value)))
-                ws.column_dimensions[col_letter].width = min(max_len + 2, 80)
-
-            result_col = get_column_letter(headers.index("Result") + 1)
-            dv = DataValidation(type="list", formula1='"PASS,FAIL,NA,BLOCK"', allow_blank=True)
-            ws.add_data_validation(dv)
-            dv.add(f"{result_col}2:{result_col}{ws.max_row}")
-
-            pass_fill = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
-            fail_fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
-            ws.conditional_formatting.add(
-                f"{result_col}2:{result_col}{ws.max_row}",
-                FormulaRule(formula=[f'${result_col}2="PASS"'], fill=pass_fill),
-            )
-            ws.conditional_formatting.add(
-                f"{result_col}2:{result_col}{ws.max_row}",
-                FormulaRule(formula=[f'${result_col}2="FAIL"'], fill=fail_fill),
-            )
-
-            summary = wb.create_sheet("Summary")
-            summary["A1"] = "Total Cases"
-            summary["B1"] = ws.max_row - 1
-            for row_idx, result in enumerate(["PASS", "FAIL", "NA", "BLOCK"], start=2):
-                summary[f"A{row_idx}"] = f"{result} Count"
-                summary[f"B{row_idx}"] = f"=COUNTIF('Test Matrix'!{result_col}:{result_col},\"{result}\")"
-            summary["A6"] = "Untested Count"
-            summary["B6"] = "=B1-SUM(B2:B5)"
-            summary["A7"] = "PASS Rate"
-            summary["B7"] = "=IF(B1=0,0,B2/B1)"
-            summary["B7"].number_format = "0.00%"
-            for row_idx in range(1, 8):
-                summary[f"A{row_idx}"].font = Font(bold=True)
-            summary.column_dimensions["A"].width = 18
-            summary.column_dimensions["B"].width = 18
-
-            wb.save(path)
+            build_workbook(rows).save(path)
             QMessageBox.information(self, "完成", "測試清單 XLSX 匯出完成")
         except Exception as e:
             QMessageBox.critical(self, "錯誤", str(e))
@@ -955,13 +617,13 @@ class CreateFolderApp(QWidget):
         self.save_current_group()
 
         root = self.lbl_path.text().strip()
-        dut = self.sanitize_name(self.edit_dut.text().strip())
-        ver = self.sanitize_name(self.edit_ver.text().strip())
+        dut = core.sanitize_name(self.edit_dut.text().strip())
+        ver = core.sanitize_name(self.edit_ver.text().strip())
 
         if root == self.PATH_PLACEHOLDER or not dut:
             return QMessageBox.warning(self, "提醒", "請先選擇輸出路徑，並填寫 DUT Name")
 
-        valid_groups, errors = self._validated_groups(include_errors=True)
+        valid_groups, errors = core.validate_groups(self.groups)
         if errors:
             return QMessageBox.warning(self, "輸入有誤", "請先修正以下問題：\n" + "\n".join(errors[:10]))
         if not valid_groups:
@@ -973,69 +635,22 @@ class CreateFolderApp(QWidget):
         if ver:
             base_path = base_path / ver
 
-        total = 0
-        mainboard_vendors = self._parse_multiline(self.txt_mainboard_vendors.toPlainText())
-        mainboard_vendors = mainboard_vendors if mainboard_vendors else [""]
-        for cfg in valid_groups:
-            mb_cnt = len(mainboard_vendors)
-            v_cnt = len(cfg["vendors"]) if cfg["vendors"] else 1
-            c_cnt = len(cfg["cables"]) if cfg["cables"] else 1
-            k_cnt = len(cfg["connectors"]) if cfg["connectors"] else 1
-            s_cnt = len(cfg["slot_names"])
-            if cfg["gen_numbers"]:
-                total += mb_cnt * v_cnt * c_cnt * k_cnt * s_cnt * len(cfg["gen_numbers"])
-            else:
-                total += mb_cnt * v_cnt * c_cnt * k_cnt * s_cnt
-
+        mainboard_vendors = self._mainboard_vendors()
+        total = len(core.matrix_rows(mainboard_vendors, valid_groups))
         progress = QProgressDialog("正在建立資料夾...", "取消", 0, max(1, total), self)
         progress.setWindowModality(Qt.WindowModal)
 
         try:
             step = 0
             for cfg in valid_groups:
-                mainboard_vendors = self._parse_multiline(self.txt_mainboard_vendors.toPlainText())
-                mainboard_vendors = mainboard_vendors if mainboard_vendors else [""]
-                vendors = cfg["vendors"] if cfg["vendors"] else [""]
-                cables = cfg["cables"] if cfg["cables"] else [""]
-                connectors = cfg["connectors"] if cfg["connectors"] else [""]
-                for mb in mainboard_vendors:
-                    for v in vendors:
-                        for c in cables:
-                            for k in connectors:
-                                parent = base_path
-                                for p in [mb, cfg["card"], v, c, k]:
-                                    if p:
-                                        parent = parent / p
-
-                                for slot_name in cfg["slot_names"]:
-                                    if progress.wasCanceled():
-                                        break
-
-                                    slot_dir = parent / slot_name
-                                    slot_dir.mkdir(parents=True, exist_ok=True)
-                                    (slot_dir / "RX").mkdir(parents=True, exist_ok=True)
-
-                                    if cfg["gen_numbers"]:
-                                        for g in cfg["gen_numbers"]:
-                                            gen_dir = slot_dir / f"GEN{g}"
-                                            gen_dir.mkdir(parents=True, exist_ok=True)
-                                            if g == 6:
-                                                (gen_dir / "RLM").mkdir(parents=True, exist_ok=True)
-                                                (gen_dir / "SQ").mkdir(parents=True, exist_ok=True)
-                                            step += 1
-                                            progress.setValue(step)
-                                    else:
-                                        step += 1
-                                        progress.setValue(step)
-
-                                if progress.wasCanceled():
-                                    break
-                            if progress.wasCanceled():
-                                break
-                        if progress.wasCanceled():
-                            break
+                leaves = core.slot_leaves(cfg["gen_numbers"])
+                for slot in core.iter_slots(mainboard_vendors, cfg):
                     if progress.wasCanceled():
                         break
+                    for leaf in leaves:
+                        base_path.joinpath(*core.folder_parts(slot + leaf)).mkdir(parents=True, exist_ok=True)
+                        step += 1
+                        progress.setValue(step)
                 if progress.wasCanceled():
                     break
 
